@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Deriv Advanced Chart</title>
+  <style>
+    *{box-sizing:border-box;margin:0;padding:0}body{font-family:Inter,Arial;background:#000;color:#fff;height:100vh;display:flex;flex-direction:column}
+    #bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px;background:#111;border-bottom:1px solid #333;align-items:center;justify-content:center}
+    #bar select,#bar button,#bar input{padding:6px 10px;border-radius:6px;border:1px solid #333;background:#000;color:#fff;font-size:13px}
+    #bar button:hover{background:#222;cursor:pointer}.date-group{display:flex;gap:6px;align-items:center;border:1px solid #444;padding:6px;border-radius:6px;background:#0a0a0a}
+    .date-group label{font-size:12px;color:#0f0}.date-input{width:130px}#status{margin-left:auto;font-size:13px;padding:4px 8px;border-radius:4px}
+    .s-green{color:#0f0;background:rgba(0,255,0,0.1)}.s-yellow{color:#ff0;background:rgba(255,255,0,0.1)}.s-red{color:#f33;background:rgba(255,51,51,0.1)}
+    #main{flex:1;position:relative}#chart{width:100%;height:100%}#countdown{position:absolute;top:10px;right:10px;background:rgba(0,0,0,0.8);color:#0f0;padding:6px 12px;border-radius:6px;font-weight:bold;z-index:100}
+    #spinner{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,0.95);padding:20px;border-radius:8px;display:none;z-index:200;text-align:center;min-width:300px}
+    #spinner-text{font-size:14px;margin-bottom:10px}#spinner-sub{font-size:12px;color:#888;margin-top:6px}#progress-bar{width:100%;Height:8px;background:#333;border-radius:4px;overflow:hidden;margin-top:10px}
+    #progress-fill{height:100%;width:0%;background:linear-gradient(90deg,#0f0,#3f3);transition:width 0.3s}#info{padding:8px 16px;background:#0a0a0a;border-bottom:1px solid #222;font-size:13px;color:#7efc8a;display:flex;justify-content:space-between}
+    #drawer{max-height:0;overflow:hidden;transition:max-height 0.3s;background:#0b0b0b;border-top:1px solid #333}#drawer.open{max-height:400px}#drawer-content{padding:20px}
+    .section{margin-bottom:20px}.section h3{color:#0ff;margin-bottom:10px;font-size:14px}.controls{display:flex;gap:10px;flex-wrap:wrap}#results{padding:12px;background:#050505;border-radius:6px;color:#7efc8a;font-size:13px}
+    @media (max-width:768px){#bar{gap:6px;padding:8px}.date-input{width:110px}#drawer-content{padding:12px}}
+  </style>
+</head>
+<body>
+
+<div id="bar">
+  <select id="cat"><option>Loading...</option></select>
+  <select id="sym"><option>Select symbol</option></select>
+  <select id="tf"><option value="60">1m</option><option value="300">5m</option><option value="900">15m</option><option value="3600">1h</option></select>
+  <select id="cnt"><option value="200">Last 200</option><option value="500">Last 500</option><option value="1000">Last 1K</option><option value="5000">Last 5K</option><option value="10000">Last 10K</option><option value="20000">Last 20K</option><option value="50000">Last 50K</option><option value="100000">Last 100K</option><option value="200000">Last 200K</option><option value="500000">Last 500K</option></select>
+  <button id="loadH">Load Historical</button>
+  <div class="date-group"><label>From:</label><input type="date" id="df" class="date-input" value=""><label>To:</label><input type="date" id="dt" class="date-input" value=""><button id="fetchR">Fetch Range</button></div>
+  <button id="live">Live Stream</button><button id="csv">CSV</button><button id="xlsx">XLSX</button><button id="bt">⚙ Backtest</button><button id="scrollStart">⏮</button><button id="scrollEnd">⏭</button>
+  <span id="status" class="s-red">🔴 Disconnected</span>
+</div>
+
+<div id="info"><span id="infoTxt">Load data to begin</span><span id="pair">--</span></div>
+
+<div id="main">
+  <div id="chart"></div>
+  <div id="countdown">00:00</div>
+  <div id="spinner"><div id="spinner-text">Loading...</div><div id="progress-bar"><div id="progress-fill"></div></div><div id="spinner-sub"></div></div>
+</div>
+
+<div id="drawer">
+  <div id="drawer-content">
+    <div class="section"><h3>Backtest Controls</h3>
+      <div class="controls">
+        <input type="number" id="slP" placeholder="SL %" step="0.1" style="width:100px;">
+        <input type="number" id="tpP" placeholder="TP %" step="0.1" style="width:100px;">
+        <input type="number" id="hold" placeholder="Hold candles" value="5" style="width:120px;">
+        <button id="runBt">Run Backtest</button><button id="clr">Clear</button>
+      </div>
+    </div>
+    <div class="section"><h3>Results</h3><div id="results">Run a backtest to see results</div></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+
+<script>
+(function checkLibs(){if(typeof LightweightCharts==='undefined'||typeof XLSX==='undefined'){setTimeout(checkLibs,100);return}init()})();
+
+function init(){
+const APP_ID=1089,WS_URL=`wss://ws.derivws.com/websockets/v3?app_id=${APP_ID}`,MAX=500000,BATCH=5000;
+let chart,series,socket,data=[],last=null,sym='',gran=60,markers=[],rangeStart=null,rangeEnd=null;
+
+// Init chart
+const container=document.getElementById('chart');
+chart=LightweightCharts.createChart(container,{width:container.clientWidth,height:container.clientHeight,layout:{background:{color:'#000'},textColor:'#fff'},grid:{vertLines:{color:'#222'},horzLines:{color:'#222'}},timeScale:{timeVisible:true,secondsVisible:false}});
+series=chart.addCandlestickSeries({upColor:'#0f0',downColor:'#f33',borderVisible:false,wickUpColor:'#0f0',wickDownColor:'#f33'});
+window.addEventListener('resize',()=>chart.applyOptions({width:container.clientWidth,height:container.clientHeight}));
+
+// Load symbols
+const catSel=document.getElementById('cat'),symSel=document.getElementById('sym');
+let symbolsData={},firstCandleDates={};
+catSel.innerHTML='<option>Loading markets...</option>';
+const ws=new WebSocket(WS_URL);
+ws.onopen=()=>ws.send(JSON.stringify({active_symbols:'brief',product_type:'basic'}));
+ws.onmessage=e=>{
+  try{
+    const d=JSON.parse(e.data);
+    if(d.active_symbols&&Array.isArray(d.active_symbols)){
+      const cats={};
+      d.active_symbols.forEach(s=>{
+        const c=s.market_display_name||s.market||'Other';
+        if(!cats[c])cats[c]=[];
+        cats[c].push(s);
+        symbolsData[s.symbol]=s;
+      });
+      catSel.innerHTML='';Object.keys(cats).sort().forEach(c=>{const o=document.createElement('option');o.value=c;o.textContent=`${c} (${cats[c].length})`;catSel.appendChild(o)});
+      catSel.onchange=()=>{
+        symSel.innerHTML='';
+        const sc=catSel.value;
+        (cats[sc]||[]).forEach(s=>{
+          const o=document.createElement('option');
+          o.value=s.symbol;
+          let label=s.display_name;
+          if(firstCandleDates[s.symbol]){
+            label+=` (From: ${firstCandleDates[s.symbol]})`;
+          }
+          o.textContent=label;
+          symSel.appendChild(o);
+        });
+      };
+      symSel.onchange=fetchFirstCandle;
+      catSel.onchange();ws.close();
+    }else if(d.error){catSel.innerHTML='<option>Error: '+d.error.message+'</option>';ws.close()}
+  }catch(err){console.error(err)}
+};
+ws.onerror=()=>{catSel.innerHTML='<option>Connection failed</option>';setTimeout(()=>{catSel.innerHTML='<option>Tap to retry</option>';catSel.onclick=()=>{catSel.onclick=null;location.reload()}},1000)};
+
+// Event listeners
+document.getElementById('loadH').onclick=loadHist;
+document.getElementById('fetchR').onclick=fetchRange;
+document.getElementById('live').onclick=startLive;
+document.getElementById('csv').onclick=exportCSV;
+document.getElementById('xlsx').onclick=exportXLSX;
+document.getElementById('bt').onclick=()=>document.getElementById('drawer').classList.toggle('open');
+document.getElementById('runBt').onclick=runBacktest;
+document.getElementById('clr').onclick=()=>{document.getElementById('results').textContent='Run a backtest to see results';markers=[];series.setMarkers([])};
+symSel.onchange=fetchFirstCandle;
+document.getElementById('scrollStart').onclick=()=>{if(data.length>0)chart.timeScale().scrollToPosition(-data.length,false)};
+document.getElementById('scrollEnd').onclick=()=>{if(data.length>0)chart.timeScale().scrollToRealTime()};
+document.getElementById('df').value='';
+document.getElementById('dt').value='';
+
+// Fetch first available candle date
+function fetchFirstCandle(){
+  const s=symSel.value;
+  if(!s||s==='Select symbol'||firstCandleDates[s])return;
+  const ws=new WebSocket(WS_URL);
+  const veryOldDate=Math.floor(new Date('2000-01-01').getTime()/1000);
+  ws.onopen=()=>ws.send(JSON.stringify({ticks_history:s,adjust_start_time:1,count:1,start:veryOldDate,granularity:60,style:'candles'}));
+  ws.onmessage=e=>{
+    const d=JSON.parse(e.data);
+    if(d.candles&&d.candles.length>0){
+      const firstEpoch=d.candles[0].epoch;
+      const firstDate=new Date(firstEpoch*1000).toLocaleDateString();
+      firstCandleDates[s]=firstDate;
+      const currentCat=catSel.value;
+      const cats={};
+      Object.values(symbolsData).forEach(sym=>{
+        const c=sym.market_display_name||sym.market||'Other';
+        if(!cats[c])cats[c]=[];
+        cats[c].push(sym);
+      });
+      symSel.innerHTML='';
+      (cats[currentCat]||[]).forEach(sym=>{
+        const o=document.createElement('option');
+        o.value=sym.symbol;
+        o.selected=sym.symbol===s;
+        let label=sym.display_name;
+        if(firstCandleDates[sym.symbol]){
+          label+=` (From: ${firstCandleDates[sym.symbol]})`;
+        }
+        o.textContent=label;
+        symSel.appendChild(o);
+      });
+    }
+    ws.close();
+  };
+  ws.onerror=()=>ws.close();
+}
+
+// Countdown
+setInterval(()=>{const now=Math.floor(Date.now()/1000),next=Math.floor(now/gran+1)*gran,remain=Math.max(0,next-now),m=Math.floor(remain/60).toString().padStart(2,'0'),s=(remain%60).toString().padStart(2,'0');document.getElementById('countdown').textContent=`${m}:${s}`},1000);
+
+// Load historical
+function loadHist(){
+  sym=symSel.value;gran=parseInt(document.getElementById('tf').value);const count=parseInt(document.getElementById('cnt').value);
+  if(!sym||sym==='Select symbol'){alert('Please select a symbol first');return}
+  showSpinner('Loading candles...',`Fetching last ${count.toLocaleString()} candles`);
+  rangeStart=null;rangeEnd=null;
+  fetchBatches(sym,gran,count).then(candles=>{data=candles;last=data[data.length-1];render();updateInfo();hideSpinner();setStatus('🟢 Loaded','s-green');document.getElementById('pair').textContent=`${sym} (${gran/60}m)`}).catch(err=>{hideSpinner();alert('Load failed: '+err.message);setStatus('🔴 Error','s-red')})
+}
+
+// Fetch in batches
+function fetchBatches(symbol,granularity,total){
+  return new Promise((resolve,reject)=>{
+    const all=[],size=BATCH;let rem=total,end='latest',timeoutId=null,retries=0;
+    function next(){
+      if(rem<=0||retries>3){
+        const unique=[];
+        const seen=new Set();
+        for(const c of all){
+          if(!seen.has(c.time)){
+            seen.add(c.time);
+            unique.push(c);
+          }
+        }
+        unique.sort((a,b)=>a.time-b.time);
+        resolve(unique);
+        return;
+      }
+      const cnt=Math.min(size,rem),ws=new WebSocket(WS_URL);
+      let responded=false;
+      timeoutId=setTimeout(()=>{
+        if(!responded&&ws.readyState!==WebSocket.CLOSED){
+          ws.close();
+          retries++;
+          setTimeout(next,500)
+        }
+      },30000);
+      ws.onopen=()=>ws.send(JSON.stringify({ticks_history:symbol,adjust_start_time:1,count:cnt,end:end,granularity:granularity,style:'candles'}));
+      ws.onmessage=e=>{
+        responded=true;clearTimeout(timeoutId);retries=0;
+        const d=JSON.parse(e.data);
+        if(d.candles&&d.candles.length>0){
+          const batch=d.candles.map(c=>({time:c.epoch,open:parseFloat(c.open),high:parseFloat(c.high),low:parseFloat(c.low),close:parseFloat(c.close)}));
+          all.unshift(...batch);rem-=batch.length;updateProgress(all.length,total);
+          document.getElementById('spinner-sub').textContent=`Fetched ${all.length.toLocaleString()} of ${total.toLocaleString()} candles`;ws.close();
+          if(rem>0&&batch.length>0){end=batch[0].time-granularity;setTimeout(next,300)}else{
+            const unique=[];
+            const seen=new Set();
+            for(const c of all){
+              if(!seen.has(c.time)){
+                seen.add(c.time);
+                unique.push(c);
+              }
+            }
+            unique.sort((a,b)=>a.time-b.time);
+            resolve(unique);
+          }
+        }else if(d.error){ws.close();reject(new Error(d.error.message||'API error'))}else{
+          ws.close();
+          const unique=[];
+          const seen=new Set();
+          for(const c of all){
+            if(!seen.has(c.time)){
+              seen.add(c.time);
+              unique.push(c);
+            }
+          }
+          unique.sort((a,b)=>a.time-b.time);
+          resolve(unique);
+        }
+      };
+      ws.onerror=()=>{clearTimeout(timeoutId);ws.close();retries++;setTimeout(next,500)};
+    }
+    next()
+  })
+}
+
+// Fetch date range
+function fetchRange(){
+  sym=symSel.value;gran=parseInt(document.getElementById('tf').value);const from=document.getElementById('df').value,to=document.getElementById('dt').value;
+  if(!sym||sym==='Select symbol'){alert('Please select a symbol first');return}
+  if(!from||!to){alert('Please select both dates');return}
+  
+  if(firstCandleDates[sym]){
+    const symbolFirstDate=new Date(firstCandleDates[sym]);
+    const requestStart=new Date(from+'T00:00:00Z');
+    if(requestStart<symbolFirstDate){
+      if(!confirm(`Warning: ${sym} data only available from ${firstCandleDates[sym]}.\n\nYour selected start date is before this.\n\nContinue anyway?`)){
+        return;
+      }
+    }
+  }
+  
+  const start=Math.floor(new Date(from+'T00:00:00Z').getTime()/1000);
+  const end=Math.floor(new Date(to+'T23:59:59Z').getTime()/1000);
+  console.log('fetchRange called with:',{from,to,start,end,startDate:new Date(start*1000),endDate:new Date(end*1000)});
+  
+  if(start>=end){alert('Start date must be before end date');return}
+  const est=Math.floor((end-start)/gran);
+  if(est>MAX&&!confirm(`This range needs ~${est.toLocaleString()} candles.\n\nMaximum is ${MAX.toLocaleString()}.\n\nContinue with max ${MAX.toLocaleString()}?`))return;
+  const count=Math.min(est,MAX);
+  const days=Math.ceil((end-start)/(60*60*24));
+  rangeStart=start;rangeEnd=end;
+  showSpinner('Fetching date range...',`${from} → ${to} (${days} days, ~${est.toLocaleString()} candles)`);setStatus('🟡 Fetching...','s-yellow');
+  fetchByRange(sym,gran,start,end,count).then(candles=>{
+    console.log('Fetched candles:',candles.length);
+    if(candles.length===0){alert('No data available for this date range');hideSpinner();setStatus('🔴 No Data','s-red');return}
+    data=candles;last=data.length>0?data[data.length-1]:null;render();updateInfo();hideSpinner();setStatus('🟢 Loaded','s-green');document.getElementById('pair').textContent=`${sym} (${gran/60}m)`
+  }).catch(err=>{hideSpinner();alert('Date range fetch failed: '+err.message);setStatus('🔴 Error','s-red')})
+}
+
+function fetchByRange(symbol,granularity,start,end,max){
+  return new Promise((resolve,reject)=>{
+    const all=[];
+    const size=BATCH;
+    let curr=end;
+    let batchNum=0;
+    const maxBatches=Math.ceil(max/size);
+    let consecutiveErrors=0;
+    
+    console.log(`Starting fetchByRange:`);
+    console.log(`  symbol=${symbol}`);
+    console.log(`  granularity=${granularity}`);
+    console.log(`  start=${start} (${new Date(start*1000).toISOString()})`);
+    console.log(`  end=${end} (${new Date(end*1000).toISOString()})`);
+    console.log(`  max=${max}`);
+    console.log(`  curr=${curr} (${new Date(curr*1000).toISOString()})`);
+    
+    function next(){
+      if(consecutiveErrors>5){
+        console.log('Too many errors, stopping. Collected:',all.length);
+        if(all.length===0){
+          reject(new Error('Failed to fetch any data after multiple retries'));
+          return;
+        }
+        finalize();
+        return;
+      }
+      
+      if(batchNum>=maxBatches){
+        console.log('Reached max batches. Total collected:',all.length);
+        finalize();
+        return;
+      }
+      
+      if(all.length>0&&all[0].time<=start){
+        console.log('Reached start time. Total collected:',all.length);
+        finalize();
+        return;
+      }
+      
+      batchNum++;
+      console.log(`\nBatch ${batchNum}/${maxBatches}:`);
+      console.log(`  Requesting: end=${curr} (${new Date(curr*1000).toISOString()})`);
+      
+      const remainingCandles = Math.max(0, Math.floor((curr - start) / granularity) + 1);
+      const thisCount = Math.min(size, remainingCandles, max - all.length);
+      if(thisCount <= 0){
+        console.log('No more candles needed for requests.');
+        finalize();
+        return;
+      }
+      
+      const ws=new WebSocket(WS_URL);
+      let responded=false;
+      
+      const timeoutId=setTimeout(()=>{
+        if(!responded&&ws.readyState!==WebSocket.CLOSED){
+          console.log('  ⚠️ Timeout on batch',batchNum);
+          ws.close();
+          consecutiveErrors++;
+          batchNum--;
+          setTimeout(next,1000);
+        }
+      },30000);
+      
+      ws.onopen=()=>{
+        const request = {
+          ticks_history: symbol,
+          count: thisCount,
+          end: curr,
+          granularity: granularity,
+          style: 'candles'
+        };
+        console.log('  Request sent (end+count, fetching backwards):', JSON.stringify(request));
+        ws.send(JSON.stringify(request));
+      };
+      
+      ws.onmessage=e=>{
+        responded=true;
+        clearTimeout(timeoutId);
+        consecutiveErrors=0;
+        
+        try{
+          const d=JSON.parse(e.data);
+          
+          if(d.error){
+            console.error('  ❌ API error:',d.error);
+            ws.close();
+            reject(new Error(d.error.message||'API error'));
+            return;
+          }
+          
+          if(d.candles&&d.candles.length>0){
+            const batch=d.candles.map(c=>({
+              time:c.epoch,
+              open:parseFloat(c.open),
+              high:parseFloat(c.high),
+              low:parseFloat(c.low),
+              close:parseFloat(c.close)
+            }));
+            
+            console.log(`  ✅ Got ${batch.length} candles`);
+            console.log(`     Range: ${new Date(batch[0].time*1000).toISOString()} to ${new Date(batch[batch.length-1].time*1000).toISOString()}`);
+            
+            if(batch[batch.length-1].time>end){
+              console.log(`  ⚠️ WARNING: API returned data beyond requested end date`);
+              console.log(`     Requested end: ${new Date(end*1000).toISOString()}`);
+              console.log(`     Got latest: ${new Date(batch[batch.length-1].time*1000).toISOString()}`);
+              console.log(`  ❌ This symbol may not have data for the requested date range`);
+              ws.close();
+              if(all.length>0){
+                finalize();
+              }else{
+                reject(new Error(`No data available for ${new Date(start*1000).toDateString()} to ${new Date(end*1000).toDateString()}. Symbol may only have recent data.`));
+              }
+              return;
+            }
+            
+            all.unshift(...batch);
+            console.log(`     Total collected: ${all.length}`);
+            updateProgress(all.length,max);
+            document.getElementById('spinner-sub').textContent=`Fetched ${all.length.toLocaleString()} of ~${max.toLocaleString()} candles`;
+            ws.close();
+            
+            if(batch[0].time<=start){
+              console.log('  🎯 Batch reached start date');
+              finalize();
+              return;
+            }
+            
+            curr = batch[0].time - granularity;
+            console.log(`  ⏭️ Next batch will end at: ${new Date(curr*1000).toISOString()}`);
+            setTimeout(next,300);
+          }else{
+            console.log('  ⚠️ No candles in response');
+            ws.close();
+            if(all.length>0){
+              finalize();
+            }else{
+              reject(new Error('No candles returned from API'));
+            }
+          }
+        }catch(err){
+          console.error('  ❌ Parse error:',err);
+          ws.close();
+          consecutiveErrors++;
+          batchNum--;
+          setTimeout(next,1000);
+        }
+      };
+      
+      ws.onerror=()=>{
+        clearTimeout(timeoutId);
+        console.log('  ❌ WebSocket error on batch',batchNum);
+        ws.close();
+        consecutiveErrors++;
+        batchNum--;
+        setTimeout(next,1000);
+      };
+    }
+    
+    function finalize(){
+      console.log(`\n📊 Finalizing:`);
+      console.log(`  Total candles collected: ${all.length}`);
+      if(all.length>0){
+        console.log(`  Data range: ${new Date(all[0].time*1000).toISOString()} to ${new Date(all[all.length-1].time*1000).toISOString()}`);
+      }
+      console.log(`  Applying date filter: ${new Date(start*1000).toISOString()} to ${new Date(end*1000).toISOString()}`);
+      
+      const filtered=all.filter(c=>c.time>=start&&c.time<=end);
+      console.log(`  After filter: ${filtered.length} candles`);
+      
+      const unique=[];
+      const seen=new Set();
+      
+      for(const c of filtered){
+        if(!seen.has(c.time)){
+          seen.add(c.time);
+          unique.push(c);
+        }
+      }
+      
+      unique.sort((a,b)=>a.time-b.time);
+      console.log(`  After deduplication: ${unique.length} unique candles`);
+      
+      if(unique.length>0){
+        console.log(`  ✅ Final: ${unique.length} candles from ${new Date(unique[0].time*1000).toISOString()} to ${new Date(unique[unique.length-1].time*1000).toISOString()}`);
+      }else{
+        console.log('  ⚠️ WARNING: No candles in final result!');
+      }
+      resolve(unique);
+    }
+    
+    next();
+  });
+}
+
+// Live stream
+function startLive(){
+  sym=symSel.value;gran=parseInt(document.getElementById('tf').value);
+  if(!sym||sym==='Select symbol'){alert('Please select a symbol first');return}
+  if(data.length===0){alert('Please load historical data first');return}
+  if(socket)socket.close();
+  setStatus('🟡 Connecting...','s-yellow');
+  socket=new WebSocket(WS_URL);
+  socket.onopen=()=>{setStatus('🟢 Connected','s-green');socket.send(JSON.stringify({ticks:sym,subscribe:1}))};
+  socket.onmessage=e=>{const d=JSON.parse(e.data);if(d.tick)updateLive(d.tick.epoch,parseFloat(d.tick.quote))};
+  socket.onclose=()=>setStatus('🔴 Disconnected','s-red');
+  socket.onerror=()=>setStatus('🔴 Error','s-red');
+  document.getElementById('pair').textContent=`${sym} (${gran/60}m) - LIVE`
+}
+
+function updateLive(epoch,price){
+  const bucket=Math.floor(epoch/gran)*gran;
+  if(!last||bucket>last.time){last={time:bucket,open:price,high:price,low:price,close:price};data.push(last);if(data.length>MAX)data.shift()}
+  else{last.high=Math.max(last.high,price);last.low=Math.min(last.low,price);last.close=price;data[data.length-1]=last}
+  series.update(last);updateInfo()
+}
+
+// Backtest
+function runBacktest(){
+  if(data.length<50){alert('Need at least 50 candles');return}
+  const slP=parseFloat(document.getElementById('slP').value)||2,tpP=parseFloat(document.getElementById('tpP').value)||4,hold=parseInt(document.getElementById('hold').value)||5;
+  const sigs=genSigs(data);const trades=[];markers=[];
+  for(let i=0;i<sigs.length;i++){
+    const sig=sigs[i],entry=data[sig.index],ePrice=entry.close,side=sig.side;
+    const slPrice=side==='buy'?ePrice*(1-slP/100):ePrice*(1+slP/100),tpPrice=side==='buy'?ePrice*(1+tpP/100):ePrice*(1-tpP/100);
+    markers.push({time:entry.time,position:side==='buy'?'belowBar':'aboveBar',color:side==='buy'?'#0f0':'#f33',shape:side==='buy'?'arrowUp':'arrowDown',text:side.toUpperCase()});
+    let ePrice2=null,eTime=null,eType='hold';
+    for(let j=sig.index+1;j<Math.min(sig.index+hold+1,data.length);j++){
+      const c=data[j];
+      if(side==='buy'){if(c.high>=tpPrice){ePrice2=tpPrice;eTime=c.time;eType='TP';break}if(c.low<=slPrice){ePrice2=slPrice;eTime=c.time;eType='SL';break}}
+      else{if(c.low<=tpPrice){ePrice2=tpPrice;eTime=c.time;eType='TP';break}if(c.high>=slPrice){ePrice2=slPrice;eTime=c.time;eType='SL';break}}
+    }
+    if(!ePrice2){const last=data[Math.min(sig.index+hold,data.length-1)];ePrice2=last.close;eTime=last.time}
+    const pnl=side==='buy'?ePrice2-ePrice:ePrice-ePrice2;trades.push({entry:ePrice,exit:ePrice2,pnl,side,eType})
+  }
+  const wins=trades.filter(t=>t.pnl>0).length,losses=trades.filter(t=>t.pnl<0).length,totalPnl=trades.reduce((s,t)=>s+t.pnl,0);
+  const winRate=trades.length>0?((wins/trades.length)*100).toFixed(2):0;
+  document.getElementById('results').innerHTML=`<b>Total Trades:</b> ${trades.length}<br><b>Wins:</b> ${wins} | <b>Losses:</b> ${losses}<br><b>Win Rate:</b> ${winRate}%<br><b>Total P/L:</b> ${totalPnl.toFixed(5)}`;
+  series.setMarkers(markers)
+}
+
+function genSigs(data){
+  const sigs=[];
+  for(let i=20;i<data.length;i++){
+    const c=data[i],prev=data[i-1];
+    const sma=data.slice(i-10,i).reduce((s,c)=>s+c.close,0)/10;
+    if(c.close>sma&&prev.close<=sma)sigs.push({index:i,side:'buy'});
+    if(c.close<sma&&prev.close>=sma)sigs.push({index:i,side:'sell'})
+  }
+  return sigs
+}
+
+// Export
+function exportCSV(){
+  if(data.length===0){alert('No data to export');return}
+  const rows=[['Time','Open','High','Low','Close'],...data.map(c=>[new Date(c.time*1000).toISOString(),c.open,c.high,c.low,c.close])];
+  const csv=rows.map(r=>r.join(',')).join('\n');
+  download(csv,'chart-data.csv','text/csv')
+}
+
+function exportXLSX(){
+  if(data.length===0){alert('No data to export');return}
+  const ws=XLSX.utils.json_to_sheet(data.map(c=>({Time:new Date(c.time*1000).toISOString(),Open:c.open,High:c.high,Low:c.low,Close:c.close})));
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Chart Data');
+  XLSX.writeFile(wb,'chart-data.xlsx')
+}
+
+function download(content,filename,type){const a=document.createElement('a'),blob=new Blob([content],{type});a.href=URL.createObjectURL(blob);a.download=filename;a.click();URL.revokeObjectURL(a.href)}
+
+// Render
+function render(){series.setData(data);chart.timeScale().fitContent()}
+function updateInfo(){
+  const total=data.length,first=data[0],last2=data[data.length-1];
+  if(!first||!last2){document.getElementById('infoTxt').textContent='No data';return}
+  const from=new Date(first.time*1000).toLocaleString(),to=new Date(last2.time*1000).toLocaleString();
+  document.getElementById('infoTxt').textContent=`${total.toLocaleString()} candles | ${from} → ${to}`
+}
+function showSpinner(msg,sub){document.getElementById('spinner').style.display='block';document.getElementById('spinner-text').textContent=msg;document.getElementById('spinner-sub').textContent=sub||'';document.getElementById('progress-fill').style.width='0%'}
+function hideSpinner(){document.getElementById('spinner').style.display='none'}
+function updateProgress(curr,total){const pct=Math.min(100,(curr/total)*100);document.getElementById('progress-fill').style.width=pct+'%'}
+function setStatus(txt,cls){const s=document.getElementById('status');s.textContent=txt;s.className=cls}
+}
+</script>
+
+
+
+</body>
+</html>
